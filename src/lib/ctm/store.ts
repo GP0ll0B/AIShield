@@ -2,6 +2,7 @@ import { create } from "zustand";
 import {
   advance,
   createTrainState,
+  observe,
   type CoreStatus,
   type Policy,
   type Sample,
@@ -24,6 +25,7 @@ type ConsoleState = {
   minConvexity: number;
   maxGradNorm: number;
   forceNext: boolean;
+  forceLayer: "data" | "model" | null;
   alertHold: boolean;
   latest: Sample;
   history: Sample[];
@@ -34,27 +36,20 @@ type ConsoleState = {
   setDrills: (drills: boolean) => void;
   setMinConvexity: (value: number) => void;
   setMaxGradNorm: (value: number) => void;
-  inject: () => void;
+  inject: (layer: "data" | "model") => void;
   reset: () => void;
   clearAlert: () => void;
 };
 
 function baselineSample(train: TrainState): Sample {
+  const sample = observe(train);
   return {
+    ...sample,
     step: 0,
-    convexity: 0.952,
-    loss: train.loss,
-    meanActivation: train.activation,
-    maxGradNorm: 0.61,
     anomaly: false,
     alert: null,
     reason: null,
-    cores: Array.from({ length: 8 }, (_, id) => ({
-      id,
-      label: `D${Math.floor(id / 4)}·M${id % 4}`,
-      load: 0.5,
-      held: false,
-    })),
+    cores: sample.cores.map((core) => ({ ...core, held: false })),
   };
 }
 
@@ -88,16 +83,17 @@ export const useCtm = create<ConsoleState>((set, get) => ({
   alertHold: false,
   latest: sample0,
   history: seedHistory(sample0),
-  log: [{ id: 1, step: 0, message: "Baseline checkpoint sealed. Stream online.", alert: false }],
+  log: [{ id: 1, step: 0, message: "Data and model layers online. Baseline checkpoint sealed.", alert: false }],
   logSeq: 1,
 
-  tick: (force = false) => {
+  tick: (layer?: "data" | "model") => {
     const state = get();
     const policy: Policy = {
       minConvexity: state.minConvexity,
       maxGradNorm: state.maxGradNorm,
       drills: state.drills,
-      force: force || state.forceNext,
+      force: false,
+      forceLayer: layer ?? state.forceLayer,
     };
     const { train, sample } = advance(state.train, policy);
     const history = [...state.history.slice(1), sample];
@@ -147,15 +143,20 @@ export const useCtm = create<ConsoleState>((set, get) => ({
   setMinConvexity: (minConvexity) => set({ minConvexity }),
   setMaxGradNorm: (maxGradNorm) => set({ maxGradNorm }),
 
-  inject: () => {
+  inject: (layer) => {
     const state = get();
-    const patch = pushLog(state, "Operator forced a manifold collapse.", true, state.latest.step);
+    const patch = pushLog(
+      state,
+      layer === "data" ? "Operator shocked the data layer." : "Operator shocked the model layer.",
+      true,
+      state.latest.step,
+    );
     if (!state.running) {
       set(patch);
-      get().tick(true);
+      get().tick(layer);
       return;
     }
-    set({ forceNext: true, ...patch });
+    set({ forceLayer: layer, ...patch });
   },
 
   reset: () => {
@@ -167,6 +168,7 @@ export const useCtm = create<ConsoleState>((set, get) => ({
       latest: sample,
       history: seedHistory(sample),
       forceNext: false,
+      forceLayer: null,
       alertHold: false,
       log: [{ id: 1, step: 0, message: "Run reset. Baseline checkpoint sealed.", alert: false }],
       logSeq: 1,
